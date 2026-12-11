@@ -1,0 +1,9 @@
+# The valxel-adoption repos and the checks each one requires. The rules themselves (merge settings,
+# rulesets, security features, standard files) are the Valxel platform's: agentic-sdlc
+# config/repos.yaml `defaults`, at the ref pinned in .github/workflows/repo-standards.yml.
+# Same entry format as its `platform_repos`. A required check must be a CI job that runs on every
+# pull request, or pull requests that don't trigger it can't merge.
+repos:
+  valxel-adoption/recover: { kind: tool, product: adoption, required_checks: ["test (3.11)", "test (3.13)"] }
+  valxel-adoption/observability-mcp: { kind: tool, product: adoption, required_checks: ["test (3.11)", "test (3.13)"] }
+  valxel-adoption/adoption-governance: { kind: tool, product: adoption, required_checks: [config] }

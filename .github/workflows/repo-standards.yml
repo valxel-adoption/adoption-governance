@@ -1,0 +1,104 @@
+# Keeps the valxel-adoption repos on the Valxel platform's repo standards, with the platform's own
+# checker (agentic-sdlc `valxel repos`, pinned below) and this org's list (repos.yaml).
+#   config: on pull requests, checks repos.yaml gives every repo a plan (no credentials needed)
+#   standards: daily `check`; run by hand with `apply` to fix what it reports
+# Needs a GitHub App installed on valxel-adoption only, with administration, contents, pull
+# requests and custom properties: secrets VALXEL_GITHUB_APP_ID and VALXEL_GITHUB_APP_PRIVATE_KEY.
+name: repo-standards
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "41 11 * * *"
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "check reports drift; apply fixes it"
+        type: choice
+        options: [check, apply]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repo-standards-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+env:
+  AGENTIC_SDLC_REF: fbdc9ce1d0bd9184c99bdf6e4ea5bf89ccb60639 # bump to take the platform's newer standards
+
+jobs:
+  config:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: valxel-platform/agentic-sdlc
+          ref: ${{ env.AGENTIC_SDLC_REF }}
+          path: .agentic-sdlc
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".agentic-sdlc[github]"
+      - name: Plans
+        run: |
+          python scripts/config.py .agentic-sdlc/config repos.yaml "$RUNNER_TEMP/config"
+          VALXEL_CONFIG_DIR="$RUNNER_TEMP/config" python - <<'PY'
+          import yaml
+          from valxel_sdlc.config import load_settings
+          from valxel_sdlc.repo_standards import targets
+          from valxel_sdlc.services import build_services
+          ours = sorted(yaml.safe_load(open("repos.yaml"))["repos"])
+          got = {t.repo: t for t in targets(build_services(load_settings(mode="stub", database_url="")), ours)}
+          assert sorted(got) == ours, f"no plan for {set(ours) - set(got)}"
+          for name in ours:
+              print(name, "requires", got[name].plan["ruleset"]["required_checks"])
+          PY
+
+  standards:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: config
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      VALXEL_GITHUB_APP_ID: ${{ secrets.VALXEL_GITHUB_APP_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: valxel-platform/agentic-sdlc
+          ref: ${{ env.AGENTIC_SDLC_REF }}
+          path: .agentic-sdlc
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".agentic-sdlc[github]"
+      - name: App key
+        env:
+          KEY: ${{ secrets.VALXEL_GITHUB_APP_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ] || [ -z "$VALXEL_GITHUB_APP_ID" ]; then
+            echo "::error::Set the VALXEL_GITHUB_APP_ID and VALXEL_GITHUB_APP_PRIVATE_KEY secrets"
+            exit 1
+          fi
+          key_file="$RUNNER_TEMP/app.pem"
+          (umask 077 && printf '%s\n' "$KEY" > "$key_file")
+          echo "VALXEL_GITHUB_APP_PRIVATE_KEY_FILE=$key_file" >> "$GITHUB_ENV"
+      - name: ${{ inputs.action || 'check' }}
+        env:
+          ACTION: ${{ inputs.action || 'check' }}
+        run: |
+          set -o pipefail
+          repos=$(python scripts/config.py .agentic-sdlc/config repos.yaml "$RUNNER_TEMP/config")
+          args=(repos "$ACTION")
+          for r in $repos; do args+=(--repo "$r"); done
+          status=0
+          VALXEL_CONFIG_DIR="$RUNNER_TEMP/config" valxel "${args[@]}" | tee standards.txt || status=$?
+          { echo '```'; cat standards.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/app.pem"
